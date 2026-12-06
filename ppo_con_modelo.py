@@ -44,18 +44,22 @@ class ModelWrapper(gym.Wrapper):
     """kind: "ventana", "completo", "hibrido" (primer paso ventana, el resto completo)
     o "sin_modelo" (lectura atrasada tal cual).
     predict: {"ventana": f, "completo": f}.
-    delay: entero, o (min, max) para sortear un retardo distinto en cada episodio."""
+    delay: entero, o (min, max) para sortear un retardo distinto en cada episodio.
+    Si la observación trae algo más después de los 5 valores (el ángulo a la
+    meta en task="goal"), se pasa tal cual, con el mismo atraso."""
 
     def __init__(self, env, kind, predict, delay):
         super().__init__(env)
         self.kind, self.predict = kind, predict
         self.delay_range = tuple(delay) if isinstance(delay, (tuple, list)) else (delay, delay)
-        self.observation_space = spaces.Box(-np.inf, np.inf, (5,), np.float32)
+        self.observation_space = spaces.Box(-np.inf, np.inf, env.observation_space.shape, np.float32)
 
     def _estimate(self):
         S = np.array(self.states)
+        extra = S[2, 5:]                         # ángulo a la meta atrasado (vacío en "balance")
+        S = S[:, :5]
         if self.kind == "sin_modelo":            # la política ve directamente la lectura atrasada
-            return S[2].astype(np.float32)
+            return np.concatenate([S[2], extra]).astype(np.float32)
         s = S[2:3]                               # lectura atrasada (t-d), estado completo
         h = S[:3, [0, 2]].reshape(1, 6)          # ventana [θ, ω] x3
         kinds = [self.kind] * len(self.actions)
@@ -65,7 +69,7 @@ class ModelWrapper(gym.Wrapper):
             x = s if kind == "completo" else h
             s = base(kind, x) + self.predict[kind](np.hstack([x, a[None]]))
             h = advance("ventana", h, s)
-        return s[0].astype(np.float32)
+        return np.concatenate([s[0], extra]).astype(np.float32)
 
     def reset(self, **kw):
         obs, info = self.env.reset(**kw)
