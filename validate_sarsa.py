@@ -1,23 +1,19 @@
 """
-Validación del ambiente con Sarsa(λ) + tile coding (versión corregida).
+Validación del ambiente con Sarsa(λ) + tile coding (versión corregida)
+y visualización de trayectorias espaciales por etapas de entrenamiento.
 
-Cambios respecto de la versión original:
-  1. Desplazamientos de las grillas: fraccionarios (menos de una casilla) y con
-     una casilla extra por dimensión. Antes llegaban a 8 casillas y la mayoría de
-     las grillas quedaban recortadas contra el borde.
-  2. 16 grillas (potencia de 2, coprima con los pasos impares 1,3,5,7,9), para que
-     todos los desplazamientos sean distintos.
-  3. Trazas de elegibilidad dispersas: solo se actualizan los pares (tile, acción)
-     con traza activa, en vez de multiplicar toda la matriz de pesos en cada paso.
-
-Uso:  python experiments/sarsa_tilecoding.py --episodes 2500 --max-seconds 200
+Uso:  python validate_sarsa.py --episodes 2500 --max-seconds 200
 """
 import argparse
 import os
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Asegura que encuentre bicycle_env.py tanto si el script corre desde la raíz como desde una subcarpeta
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+if not os.path.exists(os.path.join(ROOT_DIR, "bicycle_env.py")):
+    ROOT_DIR = os.path.dirname(ROOT_DIR)
+sys.path.insert(0, ROOT_DIR)
 
 import numpy as np
 
@@ -64,6 +60,10 @@ def train(episodes, max_seconds, num_tilings, alpha_start, alpha_end, gamma, lam
     gl = gamma * lam
     durations, t0 = [], time.time()
 
+    # Rangos de episodios para guardar trayectorias (x, y)
+    buckets = [(0, 100), (100, 200), (200, 500), (1500, 2500)]
+    trajs = {b: [] for b in buckets}
+
     def choose(tiles, eps):
         if rng.random() < eps:
             return int(rng.integers(n_act))
@@ -76,15 +76,25 @@ def train(episodes, max_seconds, num_tilings, alpha_start, alpha_end, gamma, lam
             break
         obs, _ = env.reset(seed=seed + ep)
         tiles = coder.tiles(obs)
+
+        # Determinar si registramos la trayectoria espacial de este episodio
+        active_bucket = next((b for b in buckets if b[0] <= ep < b[1]), None)
+        record = active_bucket is not None and len(trajs[active_bucket]) < 20 and (ep % 5 == 0)
+        path = [(env.unwrapped.xf, env.unwrapped.yf)] if record else None
+
         frac = min(1.0, ep / (episodes * 0.75))
         eps = eps_end + (eps_start - eps_end) * (1 - frac)
         alpha = (alpha_end + (alpha_start - alpha_end) * (1 - frac)) / num_tilings
         a = choose(tiles, eps)
         active = np.empty(0, dtype=np.int64)
         steps = 0
+
         while True:
             obs2, r, term, trunc, _ = env.step(a)
             steps += 1
+            if record:
+                path.append((env.unwrapped.xf, env.unwrapped.yf))
+
             q_cur = w2[tiles, a].sum()
             if term:
                 delta = r - q_cur
@@ -92,6 +102,7 @@ def train(episodes, max_seconds, num_tilings, alpha_start, alpha_end, gamma, lam
                 tiles2 = coder.tiles(obs2)
                 a2 = choose(tiles2, eps)
                 delta = r + gamma * w2[tiles2, a2].sum() - q_cur
+
             # trazas de reemplazo: se limpian las otras acciones de esos tiles y la elegida va a 1
             clear = (tiles[:, None] * n_act + arange_a[None, :]).ravel()
             e[clear] = 0.0
@@ -101,6 +112,7 @@ def train(episodes, max_seconds, num_tilings, alpha_start, alpha_end, gamma, lam
             in_active[new] = True
             active = np.concatenate([active, new])
             w[active] += alpha * delta * e[active]
+
             if term:
                 break
             e[active] *= gl
@@ -112,14 +124,19 @@ def train(episodes, max_seconds, num_tilings, alpha_start, alpha_end, gamma, lam
             tiles, a = tiles2, a2
             if trunc:
                 break
+
         e[active] = 0.0
         in_active[active] = False
+        if record:
+            trajs[active_bucket].append(np.array(path))
         durations.append(steps * env.unwrapped.dt * frame_skip)
+
         if (ep + 1) % log_every == 0:
             last = durations[-log_every:]
             print(f"Episodio {ep+1:5d} | prom. últimos {log_every}: {np.mean(last):6.1f} s | "
                   f"máx: {np.max(last):6.1f} s | {time.time()-t0:5.0f} s de reloj", flush=True)
-    return durations
+
+    return durations, trajs, buckets
 
 
 if __name__ == "__main__":
@@ -137,17 +154,26 @@ if __name__ == "__main__":
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--time-budget", type=float, default=0.0, help="segundos de reloj máximos (0 = sin tope)")
     p.add_argument("--log-every", type=int, default=100)
-    p.add_argument("--out", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results"))
+    p.add_argument("--out", default=os.path.join(ROOT_DIR, "results"))
     a = p.parse_args()
 
-    d = train(a.episodes, a.max_seconds, a.tilings, a.alpha_start, a.alpha_end, a.gamma, a.lam,
-              a.eps_start, a.eps_end, a.frame_skip, a.seed, a.time_budget, a.log_every)
+    d, trajs, buckets = train(
+        a.episodes, a.max_seconds, a.tilings, a.alpha_start, a.alpha_end,
+        a.gamma, a.lam, a.eps_start, a.eps_end, a.frame_skip,
+        a.seed, a.time_budget, a.log_every
+    )
 
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+
     os.makedirs(a.out, exist_ok=True)
-    np.savetxt(os.path.join(a.out, "sarsa_tilecoding_durations.csv"), d, fmt="%.2f", header="segundos_sin_caerse")
+
+    # 1. Guardar CSV de duraciones
+    np.savetxt(os.path.join(a.out, "sarsa_tilecoding_durations.csv"),
+               d, fmt="%.2f", header="segundos_sin_caerse")
+
+    # 2. Gráfico de curva de aprendizaje
     w_ = 50
     plt.figure(figsize=(9, 4.5))
     plt.plot(d, alpha=0.25, color="gray", label="Duración por episodio")
@@ -155,7 +181,30 @@ if __name__ == "__main__":
         plt.plot(range(w_ - 1, len(d)), np.convolve(d, np.ones(w_) / w_, mode="valid"),
                  color="#0077b6", lw=2, label=f"Media móvil ({w_} ep.)")
     plt.axhline(a.max_seconds, color="green", ls="--", lw=1, label=f"Tope ({a.max_seconds:.0f} s)")
-    plt.xlabel("Episodio"); plt.ylabel("Segundos sin caerse")
-    plt.title("Validación Sarsa(λ) + tile coding"); plt.grid(alpha=0.4); plt.legend(); plt.tight_layout()
+    plt.xlabel("Episodio")
+    plt.ylabel("Segundos sin caerse")
+    plt.title("Validación Sarsa(λ) + tile coding")
+    plt.grid(alpha=0.4)
+    plt.legend()
+    plt.tight_layout()
     plt.savefig(os.path.join(a.out, "sarsa_tilecoding.png"), dpi=150)
-    print("guardado en", a.out)
+    plt.close()
+
+    # 3. Gráfico de trayectorias (x, y) por etapas de entrenamiento
+    fig, axes = plt.subplots(1, len(buckets), figsize=(16, 4.5), sharex=True, sharey=True)
+    for ax, (lo, hi) in zip(axes, buckets):
+        for p_xy in trajs[(lo, hi)]:
+            ax.plot(p_xy[:, 0], p_xy[:, 1], lw=1.2, alpha=0.75)
+        ax.scatter([0], [0], color="black", s=25, zorder=5, label="Inicio (0, 0)")
+        ax.set_title(f"Episodios {lo}–{hi}")
+        ax.set_xlabel("x (m)")
+        ax.set_aspect("equal", adjustable="box")
+        ax.grid(alpha=0.3)
+    axes[0].set_ylabel("y (m)")
+    axes[0].legend(loc="upper left", fontsize=8)
+    plt.suptitle("Evolución de trayectorias espaciales — Sarsa(λ) (solo equilibrio)", y=1.02)
+    plt.tight_layout()
+    plt.savefig(os.path.join(a.out, "sarsa_trayectorias_etapas.png"), dpi=150, bbox_inches="tight")
+    plt.close()
+
+    print("Archivos guardados en:", a.out)

@@ -1,103 +1,73 @@
-# TP_FINAL_RL
-# Aprender a andar en bicicleta con RL: delay y observabilidad parcial
+# Control de Equilibrio en Bicicleta con Observabilidad Parcial y Retardos Sensoriales (RL)
 
-Proyecto final de Aprendizaje por Refuerzo, tema 5 de la consigna: leer *Learning to Drive a Bicycle using Reinforcement Learning* (Randløv y Alstrøm) y recrear la imagen de la tapa del Sutton y Barto.
+Este proyecto estudia el impacto de la **observabilidad parcial** y los **retardos sensoriales** en el control de equilibrio y navegación de una bicicleta (`BicycleEnv`, acciones discretas, $\Delta t_{\text{paso}} = 20\text{ ms}$, ruido de sensor `noise_cm = 2.0`), comparando arquitecturas basadas en **MLP** (`PPO`) frente a memoria recurrente **LSTM** (`RecurrentPPO`).
 
-> **Estado:** este documento describe lo que vamos a hacer. Las hipótesis no están probadas.
+---
 
-## Objetivo
+## 1. Escenarios de Observabilidad Evaluados (`SensorWrapper`)
 
-1. Resolver el problema de la bicicleta del paper: primero aprender a equilibrar y después ir a una meta (*shaping*).
-2. Agregar una extensión: **delay en el sensado** y **observabilidad parcial**. Queremos ver cuánto se degrada el aprendizaje cuando lo que ve el agente llega con retraso o es incompleto, y hasta qué punto puede aprender.
-3. Comparar memoria armada a mano (MLP con ventana de observaciones) contra memoria aprendida (LSTM).
-4. Recrear la imagen de la tapa del libro con rutas simuladas de la bici.
+Para aislar cómo el agente compensa la pérdida de sensores y la latencia, definimos 4 variantes de observación:
 
-## 1. Validación con Sarsa(λ)
+* **(A) Estado completo (Baseline):** $[\theta, \dot{\theta}, \omega, \dot{\omega}, \ddot{\omega}]$. Acceso directo a posiciones, velocidades y aceleraciones angulares.
+* **(B) Observación parcial instantánea ($k=1$):** $[\theta_{t-d}, \omega_{t-d}]$. Solo posiciones angulares retrasadas $d$ pasos, sin derivadas ni memoria.
+* **(C) Ventana temporal fija ($k=3$):** apilado de las últimas $3$ lecturas de $[\theta, \omega]$ retrasadas $d$ pasos para permitir inferir velocidades por diferencias finitas.
+* **(D) Ventana temporal ($k=3$) + Copia eferente:** igual a **(C)**, pero concatenando las $d$ acciones propias ejecutadas durante el lapso de retardo $[a_{t-d}, \dots, a_{t-1}]$, permitiendo anticipar el estado actual a partir de los comandos recientes.
 
-Entrenar Sarsa(λ) tabular como en el paper, sin delay y con ventana 1, para comprobar que nuestra bici se equilibra en el orden de unos miles de intentos. Con ventana o delay la tabla es inviable (con ventana de 3 serían unos 3456³ ≈ 4,1·10¹⁰ estados), así que solo se usa como control.
+---
 
-## 2. Barrido principal con PPO y MLP
+## 2. Lo que ya hicimos
 
-### Algoritmo
+1. **Entorno y pipeline modular (`sweep_ppo.py`):**
+   * Implementación de `SensorWrapper` con soporte para selección de variables (`keep`), ventanas temporales (`window`), historial de acciones (`with_actions`) y retardos configurables.
+   * Entrenamiento vectorizado con `DummyVecEnv` + `VecNormalize`, decaimiento lineal de *learning rate* y ejecución reproducible mediante `--variants`, `--delays`, `--seeds`, `--tag` y `--resume`.
+2. **Barrido base PPO + MLP (60 corridas):**
+   * Evaluación completa de las 4 variantes $\times$ 5 retardos ($0, 40, 60, 80, 100\text{ ms}$) $\times$ 3 semillas (`42, 123, 999`) con presupuesto de $400\,000$ pasos y evaluación sobre $30$ episodios de hasta $200\text{ s}$.
+   * **Hallazgos clave:**
+     * **(A)** logra $100\%$ de éxito en todo el rango hasta $100\text{ ms}$.
+     * **(B)** falla sistemáticamente ($0\%$, caídas en $\sim 2\text{–}5\text{ s}$) incluso a $0\text{ ms}$, confirmando la naturaleza no-markoviana del problema sin velocidades.
+     * **(C)** resuelve $0\text{ ms}$ ($200\text{ s}$), pero sufre una caída abrupta a partir de $40\text{ ms}$ dentro del presupuesto de $400\text{k}$ pasos; **(D)** presenta mayor costo muestral por el aumento de dimensionalidad.
+3. **Diagnóstico de fronteras y estabilización post-convergencia:**
+   * Implementación de `CurveCallback` para monitorear el progreso durante el entrenamiento.
+   * Detección y solución del colapso tardío (*policy collapse*) en corridas largas ($1\text{M}$ pasos): se incorporó `target_kl=0.015` y guardado automático de los mejores checkpoints intermedios (`_best.zip` y `_best_vecnorm.pkl`).
+4. **Replanteo de métricas y visualización:**
+   * Dado que la duración final y el *reward* en `task="balance"` tienen un comportamiento binario ("todo o nada": o cae rápido o llega al límite de $200\text{ s}$), reorientamos el análisis principal hacia **eficiencia muestral: cantidad de pasos de entrenamiento necesarios para alcanzar estabilidad sostenida** (complementado con la tasa de éxito final).
 
-Usamos **PPO** (stable-baselines3) porque es el único que permite cambiar solo la arquitectura (MLP contra LSTM, con `RecurrentPPO` de sb3-contrib) sin cambiar de algoritmo. SAC y DQN no tienen versión recurrente en SB3.
+---
 
-Empezamos con las **9 acciones discretas** del paper, para poder comparar con él y con el Sarsa de validación. Como variante posterior, se pueden probar acciones continuas.
+## 3. Lo que falta hacer (Hoja de Ruta)
 
-### Qué varía
+### Paso 1: Encontrar el límite máximo de retardo de (A) (Techo del sistema)
+* Extender los retardos de la variante **(A)** (`--variants a --delays 8 10 15 20 30 --tag a_delays_largos`) hasta encontrar en qué latencia (en ms) quiebra incluso el estado completo.
+* **Objetivo:** fijar ese valor como el **tope máximo de la grilla** para evaluar comparativamente el resto de las arquitecturas.
 
-Con todas las variables a la vista, una ventana de 1 ya contiene toda la información (la observación trae ω̇ y ω̈), así que barrer la ventana con todo daría poco. Por eso se comparan cuatro variantes de **qué ve el agente**:
+### Paso 2: Cerrar controles de frontera y regenerar heatmaps de MLP (Tiempo hasta converger)
+* Correr el punto fino de **$20\text{ ms}$ (`delay=1`)** para **(C)** y **(D)** (`--variants c d --delays 1 --tag delay1`).
+* Correr controles extendidos a **$1\,000\,000$ de pasos** con `target_kl=0.015` y curva frecuente (`--curve-every 50000`) en las fronteras críticas (`(C)` y `(D)` en $d=0, 2, 3, 4, 5$) para medir con precisión el `steps_to_200s`.
+* Extraer de los logs `Monitor` del barrido de 60 corridas (y de las nuevas corridas) el **timestep exacto de convergencia** para generar el nuevo **Heatmap de Eficiencia Muestral (pasos hasta estabilizar)** junto con el de tasa de éxito.
 
-| Variante | Qué ve | Qué aporta la comparación |
-|---|---|---|
-| (a) | Todas las variables, ventana 1 | Referencia con toda la información (vieja por el delay) |
-| (b) | Solo θ y ω, ventana 1 | (a) contra (b): cuánto cuesta perder las velocidades |
-| (c) | Solo θ y ω, ventana 3 | (b) contra (c): cuánto recupera la ventana de observaciones |
-| (d) | (c) más acciones propias pasadas | (c) contra (d): cuánto ayuda saber lo que uno mismo hizo durante el delay |
+### Paso 3: Implementar y ejecutar el barrido con PPO Recurrente (`sweep_recurrent_ppo.py`)
+* Crear el script equivalente usando `RecurrentPPO` (`MlpLstmPolicy` de `sb3-contrib`) con las mismas protecciones (`VecNormalize`, `target_kl`, guardado de `_best` y registro de `steps_to_200s`).
+* Evaluar principalmente la variante **(B)** ($[\theta_{t-d}, \omega_{t-d}]$ sin ventana manual) —y opcionalmente **(B) + acción anterior**— en toda la grilla de delays (hasta el tope definido en el Paso 1) $\times$ 3 semillas.
+* **Objetivo:** contrastar si la memoria recurrente interna aprende una representación temporal más eficiente y tolerante a retardos que la ventana fija **(C)** y la copia eferente explícita **(D)**.
 
-Con delay, el agente nunca ve el presente: decide con una foto de hace *k* pasos. La variante (b) es ambigua (el mismo ángulo pide acciones opuestas según si la bici cae o se recupera), (c) reconstruye la velocidad comparando fotos y (d) además puede estimar qué pasó en el lapso ciego a partir de sus propios torques.
+### Paso 4: Evaluación de navegación (`task="goal"`) y cierre del informe
+* Seleccionar los mejores checkpoints guardados (`_best.zip`) de cada familia (**A**, **C/D** y **LSTM**) y evaluarlos en la tarea de navegación hacia objetivo (`(1000, 0)`).
+* Generar las figuras finales para el informe:
+  1. Heatmaps comparativos de **pasos hasta converger** y **tasa de éxito** (MLP vs. LSTM).
+  2. Curvas de aprendizaje en zonas de frontera ($40\text{–}100\text{ ms}$).
+  3. Trayectorias $(x, y)$ de navegación en `task="goal"`.
 
-### Grilla
+---
 
-- **Delays:** {0, 2, 5, 10, 20} pasos, los mismos para las cuatro variantes. Se definen en **milisegundos** en el informe y se convierten a pasos según el paso de decisión.
-- **Semillas:** 3 por celda.
-- **Total:** 5 delays × 4 variantes × 3 semillas = 60 entrenamientos, cada uno desde cero (no hay *curriculum* entre delays).
-- **Hiperparámetros:** misma arquitectura e hiperparámetros en todas las celdas. Se afinan en una o dos celdas de referencia y no en cada una, para que las diferencias se deban a lo que ve el agente y no al ajuste.
+## 4. Comandos de Referencia Rápida
 
-### Corrida piloto
+```bash
+# 1. Buscar el delay máximo de (A)
+python sweep_ppo.py --variants a --delays 8 10 15 20 30 --seeds 42 123 999 --tag a_delays_largos --curve-every 50000
 
-Antes del barrido completo: una semilla de (a) y de (c) con unos pocos delays. Si el agente aguanta todos, el rango es demasiado fácil y hay que subirlo; si se cae en todos desde delays chicos, hay que bajarlo. Así se ajusta la grilla sin gastar los 60 entrenamientos.
+# 2. Evaluar frontera fina de 20 ms (delay=1) en (C) y (D)
+python sweep_ppo.py --variants c d --delays 1 --tag delay1 --curve-every 50000
 
-## 3. Comparación con LSTM
-
-`RecurrentPPO` con una observación por paso (ventana 1), comparado contra las variantes (c) y (d) con los mismos delays. La pregunta es si una memoria aprendida reconstruye tanto como la ventana armada a mano, o más.
-
-## 4. Métricas y resultados
-
-- **Segundos sin caerse** (con tope) y **fracción de episodios que llegan al tope**.
-- El reward promedio queda como dato secundario: en la tarea de equilibrar solo vale −1 en las caídas y 0 en el resto, así que informa poco.
-
-Resultados a presentar:
-- **Un solo mapa de calor** con las variantes en las filas, los delays en las columnas y los segundos sin caerse (promedio de las semillas) como color. Cada casilla indica el promedio y el desvío, para que no se esconda que una semilla aprendió y otra no.
-- **Un gráfico de líneas** con el delay en el eje horizontal y una línea por variante, que muestra el escalón con más claridad.
-- Las filas del LSTM se suman al mismo mapa para compararlas con (c) y (d).
-
-## 5. Hipótesis a contrastar
-
-- Menos delay da mejor resultado.
-- El efecto del delay probablemente sea un escalón y no una curva suave.
-- Con delay 0 las cuatro variantes deberían dar resultados parecidos; las diferencias aparecen al subir el delay, con (b) peor y (d) mejor entre las parciales.
-- Más ventana no siempre es mejor: una entrada más grande puede volver el aprendizaje más lento.
-- Puede que (d) no ayude mucho si la política se apoya sobre todo en la inclinación actual.
-
-## 6. Extensiones opcionales
-
-- **Error del actuador:** que el torque aplicado difiera un poco del pedido (por ejemplo, un 2%), como eje extra del barrido o como forma de entrenar políticas más robustas.
-- **Crítico asimétrico:** el actor ve solo lo que entrega el sensor y el crítico ve el estado verdadero durante el entrenamiento.
-- **Acciones continuas** en lugar de las 9 discretas.
-
-## 7. Tarea con meta y shaping
-
-- **Etapa 1:** aprender a equilibrar.
-- **Etapa 2:** sumar la recompensa de orientación hacia la meta del paper, manteniéndola pequeña frente a la penalización por caída.
-- **Experimento opcional:** comparar contra una recompensa de orientación grande, para ver si se reproduce el problema que describe el paper (el agente aprende a orientarse pero no a equilibrar) y si cambia con más entrenamiento. El paper no lo aclara.
-
-## 8. Recreación de la tapa del libro
-
-La tapa son decenas de curvas finas y translúcidas de colores que salen juntas de un punto y se abren en abanico. Para recrearla: simular muchas corridas desde el mismo punto (con ruido, distintas semillas y metas en un abanico de ángulos) y dibujar la ruta de los neumáticos vista desde arriba, como en las figuras 3, 4, 9 y 10 del paper.
-
-## Pendientes
-
-1. Confirmar con el docente la extensión elegida.
-2. Validación con Sarsa(λ).
-3. Corrida piloto para ajustar el rango de delays.
-4. Script de barrido con PPO (delay × variantes × semillas).
-5. Barrido con `RecurrentPPO`.
-6. Mapa de calor y curvas.
-7. Tarea con meta y recreación de la tapa.
-8. Informe.
-
-## Referencias
-
-- J. Randløv y P. Alstrøm, *Learning to Drive a Bicycle using Reinforcement Learning and Shaping*.
-- R. Sutton y A. Barto, *Reinforcement Learning: An Introduction* (2.ª edición).
+# 3. Controles extendidos a 1M pasos con registro fino de convergencia
+python sweep_ppo.py --variants c d --delays 0 2 3 4 --timesteps 1000000 --tag control_1M --curve-every 50000
+```
