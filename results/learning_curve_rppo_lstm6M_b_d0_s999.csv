@@ -1,0 +1,4 @@
+variant,delay_steps,seed,timesteps,mean_seconds
+b,0,999,50000,5.08
+b,0,999,100000,200.00
+b,0,999,150000,200.00

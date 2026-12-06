@@ -1,0 +1,5 @@
+variant,delay_steps,delay_ms,seed,mean_seconds,std_seconds,median_seconds,success_pct,best_curve_seconds,converged_steps,train_sec
+bact,2,40.0,42,200.00,0.00,200.00,100.0,200.00,800000,1007.2
+bact,3,60.0,42,1.72,0.35,1.66,0.0,1.65,,369.4
+bact,4,80.0,42,4.03,0.64,4.07,0.0,4.15,,740.2
+bact,5,100.0,42,3.70,0.63,3.54,0.0,3.89,,816.8

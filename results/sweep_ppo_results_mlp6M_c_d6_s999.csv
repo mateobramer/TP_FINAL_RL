@@ -1,0 +1,2 @@
+variant,delay_steps,delay_ms,seed,mean_seconds,std_seconds,median_seconds,success_pct,best_curve_seconds,converged_steps,train_sec
+c,6,120.0,999,165.09,62.53,200.00,60.0,200.00,,2393.3
