@@ -70,4 +70,8 @@ python sweep_ppo.py --variants c d --delays 1 --tag delay1 --curve-every 50000
 
 # 3. Controles extendidos a 1M pasos con registro fino de convergencia
 python sweep_ppo.py --variants c d --delays 0 2 3 4 --timesteps 1000000 --tag control_1M --curve-every 50000
+
+# 4. Barrido RecurrentPPO + LSTM (requiere: pip install sb3-contrib)
+#    b = [theta, omega] retrasado, k=1 ; bact = b + acción anterior (one-hot)
+python sweep_recurrent_ppo.py --variants b bact --delays 0 1 2 3 4 5 --seeds 42 123 999 --tag lstm --curve-every 50000 --early-stop
 ```

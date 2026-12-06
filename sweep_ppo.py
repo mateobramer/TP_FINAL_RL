@@ -107,9 +107,15 @@ def evaluate_policy(
     for i in range(n_episodes):
         eval_env.seed(int(eval_seeds[i]))
         obs = eval_env.reset()
+        # Estado oculto para políticas recurrentes (RecurrentPPO); una MlpPolicy lo ignora.
+        state = None
+        episode_start = np.ones((1,), dtype=bool)
         while True:
-            action, _ = model.predict(obs, deterministic=True)
+            action, state = model.predict(
+                obs, state=state, episode_start=episode_start, deterministic=True
+            )
             obs, _, dones, infos = eval_env.step(action)
+            episode_start = dones
             if dones[0]:
                 info = infos[0]
                 duration = info.get("elapsed_seconds")
@@ -221,10 +227,17 @@ def _fmt_steps(steps: float) -> str:
     return f"{steps / 1_000:.0f}k"
 
 
-def plot_heatmap(csv_path: str, out_png: str, max_timesteps: int, dt_step: float):
+def plot_heatmap(
+    csv_path: str, out_png: str, max_timesteps: int, dt_step: float,
+    labels: dict | None = None, title: str | None = None,
+):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+
+    labels = LABELS if labels is None else labels
+    if title is None:
+        title = "PPO + MLP — Eficiencia muestral (pasos hasta equilibrar 200 s)"
 
     with open(csv_path, "r", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
@@ -232,7 +245,7 @@ def plot_heatmap(csv_path: str, out_png: str, max_timesteps: int, dt_step: float
         return
 
     variants = [
-        v for v in "abcd"
+        v for v in labels
         if any(r["variant"] == v for r in rows)
     ]
     delays = sorted({int(r["delay_steps"]) for r in rows})
@@ -288,7 +301,7 @@ def plot_heatmap(csv_path: str, out_png: str, max_timesteps: int, dt_step: float
         f"{d}\n({ms_of[d]:.0f} ms)" for d in delays
     ])
     ax.set_yticks(range(len(variants)))
-    ax.set_yticklabels([LABELS[v] for v in variants])
+    ax.set_yticklabels([labels[v] for v in variants])
 
     for i in range(len(variants)):
         for j in range(len(delays)):
@@ -317,7 +330,7 @@ def plot_heatmap(csv_path: str, out_png: str, max_timesteps: int, dt_step: float
 
     plt.colorbar(im, ax=ax, label="Pasos hasta converger (miles de pasos)")
     ax.set_xlabel("Retardo de sensores (pasos / ms)")
-    ax.set_title("PPO + MLP — Eficiencia muestral (pasos hasta equilibrar 200 s)")
+    ax.set_title(title)
     plt.tight_layout()
     plt.savefig(out_png, dpi=150)
     plt.close()
