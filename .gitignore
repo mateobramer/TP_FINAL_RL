@@ -1,3 +1,14 @@
 .venv/
 __pycache__/
-results/
+
+# De results/ se sube solo lo necesario para el informe:
+# tablas, gráficos, los modelos de dinámica MLP y las políticas finales.
+results/*
+!results/*.csv
+!results/*.png
+!results/modelo_*_mlp.joblib
+!results/politica_unica_*_best.zip
+!results/politica_unica_*_best_vecnorm.pkl
+!results/navegacion_*_best.zip
+!results/navegacion_*_best_vecnorm.pkl
+results/ppo_con_modelo_*hibrido.csv
