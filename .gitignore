@@ -12,3 +12,20 @@ results/*
 !results/navegacion_*_best.zip
 !results/navegacion_*_best_vecnorm.pkl
 results/ppo_con_modelo_*hibrido.csv
+
+# Navegación a metas aleatorias (train_goal.py): tablas, figuras y modelos finales
+!results/goal/
+!results/goal_lstm/
+!results/goal_lstm_2000m/
+results/goal*/*
+!results/goal*/*.csv
+!results/goal*/*.png
+!results/goal/models/
+!results/goal_lstm/models/
+results/goal*/models/*
+!results/goal*/models/*_s[0-9]*.zip
+!results/goal*/models/*_s[0-9]*_vecnorm.pkl
+results/goal*/models/*_best*
+.DS_Store
+# Mapas de calor de una sola corrida (una celda): se usan los combinados
+results/sweep_*_heatmap_*_s[0-9]*.png
