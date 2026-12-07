@@ -148,6 +148,8 @@ def parse_args():
     p.add_argument("--fail-threshold", type=float, default=50.0)
     p.add_argument("--target-kl", type=float, default=0.015,
                    help="límite KL por update (0 para desactivar)")
+    p.add_argument("--lr-schedule", choices=["linear", "constant"], default="linear",
+                   help="linear: decae con el presupuesto total; constant: 3e-4 fijo")
     p.add_argument("--lstm-hidden", type=int, default=64)
     p.add_argument("--n-steps", type=int, default=512,
                    help="pasos por env por rollout (secuencia de BPTT)")
@@ -245,7 +247,8 @@ def main():
                     model = RecurrentPPO(
                         "MlpLstmPolicy",
                         train_env,
-                        learning_rate=linear_schedule(3e-4, min_ratio=0.05),
+                        learning_rate=(linear_schedule(3e-4, min_ratio=0.05)
+                                       if args.lr_schedule == "linear" else 3e-4),
                         n_steps=args.n_steps,
                         batch_size=args.batch_size,
                         n_epochs=10,
