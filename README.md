@@ -34,44 +34,33 @@ Para aislar cómo el agente compensa la pérdida de sensores y la latencia, defi
 
 ---
 
-## 3. Lo que falta hacer (Hoja de Ruta)
+## 3. Resultados posteriores (hoja de ruta completada)
 
-### Paso 1: Encontrar el límite máximo de retardo de (A) (Techo del sistema)
-* Extender los retardos de la variante **(A)** (`--variants a --delays 8 10 15 20 30 --tag a_delays_largos`) hasta encontrar en qué latencia (en ms) quiebra incluso el estado completo.
-* **Objetivo:** fijar ese valor como el **tope máximo de la grilla** para evaluar comparativamente el resto de las arquitecturas.
-
-### Paso 2: Cerrar controles de frontera y regenerar heatmaps de MLP (Tiempo hasta converger)
-* Correr el punto fino de **$20\text{ ms}$ (`delay=1`)** para **(C)** y **(D)** (`--variants c d --delays 1 --tag delay1`).
-* Correr controles extendidos a **$1\,000\,000$ de pasos** con `target_kl=0.015` y curva frecuente (`--curve-every 50000`) en las fronteras críticas (`(C)` y `(D)` en $d=0, 2, 3, 4, 5$) para medir con precisión el `steps_to_200s`.
-* Extraer de los logs `Monitor` del barrido de 60 corridas (y de las nuevas corridas) el **timestep exacto de convergencia** para generar el nuevo **Heatmap de Eficiencia Muestral (pasos hasta estabilizar)** junto con el de tasa de éxito.
-
-### Paso 3: Implementar y ejecutar el barrido con PPO Recurrente (`sweep_recurrent_ppo.py`)
-* Crear el script equivalente usando `RecurrentPPO` (`MlpLstmPolicy` de `sb3-contrib`) con las mismas protecciones (`VecNormalize`, `target_kl`, guardado de `_best` y registro de `steps_to_200s`).
-* Evaluar principalmente la variante **(B)** ($[\theta_{t-d}, \omega_{t-d}]$ sin ventana manual) —y opcionalmente **(B) + acción anterior**— en toda la grilla de delays (hasta el tope definido en el Paso 1) $\times$ 3 semillas.
-* **Objetivo:** contrastar si la memoria recurrente interna aprende una representación temporal más eficiente y tolerante a retardos que la ventana fija **(C)** y la copia eferente explícita **(D)**.
-
-### Paso 4: Evaluación de navegación (`task="goal"`) y cierre del informe
-* Seleccionar los mejores checkpoints guardados (`_best.zip`) de cada familia (**A**, **C/D** y **LSTM**) y evaluarlos en la tarea de navegación hacia objetivo (`(1000, 0)`).
-* Generar las figuras finales para el informe:
-  1. Heatmaps comparativos de **pasos hasta converger** y **tasa de éxito** (MLP vs. LSTM).
-  2. Curvas de aprendizaje en zonas de frontera ($40\text{–}100\text{ ms}$).
-  3. Trayectorias $(x, y)$ de navegación en `task="goal"`.
+1. **Límite de retardo con estado completo (A):** converge hasta $160\text{ ms}$ en las tres semillas (con $2{,}5\text{–}7\text{M}$ pasos); a $200\text{ ms}$ solo 1 de 3 y a $240\text{ ms}$ ninguna.
+2. **Heatmaps de pasos hasta converger (MLP):** **(C)** llega hasta $\sim 100\text{ ms}$ con un costo en muestras que crece muy rápido; **(D)** (copia eferente) llega a $200\text{ ms}$.
+3. **RecurrentPPO + LSTM (`sweep_recurrent_ppo.py`):** con **(B)** converge hasta $80\text{ ms}$ (1 de 3 a $100\text{ ms}$), donde el MLP con (B) no aprende; no supera a **(C)** y es más cara. **(B) + acción anterior** es 3–8 veces más lenta.
+4. **Modelo de dinámica (`modelo_dinamica.py`, `ppo_con_modelo.py`):** reduce en un orden de magnitud los pasos de PPO; con sensores de estado completo extiende el equilibrio hasta $300\text{ ms}$.
+5. **Navegación (`train_goal.py`):** PPO con estado completo llega al $100\%$ de 24 metas a $1000\text{ m}$; la LSTM con $[\theta, \omega, \psi]$ llega al $92\text{–}100\%$ sin retardo y a $40\text{ ms}$.
+6. **Caso de estudio: ¿frontera real o presupuesto corto?** (LSTM (B) a $60\text{ ms}$). Con $1\text{M}$ pasos y *learning rate* lineal no convergía ninguna semilla. Con el mismo presupuesto y *learning rate* constante (`--lr-schedule constant`, commit `66ffc79`) convergen 2 de 3; con schedule lineal a $6\text{M}$, 1 de 3 antes de $1\text{M}$. La falsa frontera se debía sobre todo al decaimiento del *learning rate* ligado al presupuesto total.
 
 ---
 
 ## 4. Comandos de Referencia Rápida
 
 ```bash
-# 1. Buscar el delay máximo de (A)
+# 1. Barrido PPO + MLP (variantes a b c d)
 python sweep_ppo.py --variants a --delays 8 10 15 20 30 --seeds 42 123 999 --tag a_delays_largos --curve-every 50000
 
-# 2. Evaluar frontera fina de 20 ms (delay=1) en (C) y (D)
-python sweep_ppo.py --variants c d --delays 1 --tag delay1 --curve-every 50000
-
-# 3. Controles extendidos a 1M pasos con registro fino de convergencia
-python sweep_ppo.py --variants c d --delays 0 2 3 4 --timesteps 1000000 --tag control_1M --curve-every 50000
-
-# 4. Barrido RecurrentPPO + LSTM (requiere: pip install sb3-contrib)
+# 2. Barrido RecurrentPPO + LSTM (requiere: pip install sb3-contrib)
 #    b = [theta, omega] retrasado, k=1 ; bact = b + acción anterior (one-hot)
 python sweep_recurrent_ppo.py --variants b bact --delays 0 1 2 3 4 5 --seeds 42 123 999 --tag lstm --curve-every 50000 --early-stop
+
+# 3. Caso de estudio: misma corrida con learning rate constante (default: linear)
+python sweep_recurrent_ppo.py --variants b --delays 3 --seeds 42 --timesteps 1000000 --lr-schedule constant --curve-every 25000 --early-stop --tag lstm1Mconst_b_d3_s42
+
+# 4. PPO con modelo de dinámica
+python ppo_con_modelo.py --models ventana completo --delays 2 3 4 5 --seeds 42 123 999
+
+# 5. Navegación a metas aleatorias en un círculo (ppo o lstm)
+python train_goal.py --algo ppo --obs full --delay 0 --seeds 42 --tag goal
 ```
